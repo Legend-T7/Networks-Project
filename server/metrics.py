@@ -5,6 +5,8 @@
 import time
 from collections import deque
 
+RATE_WINDOW = 10.0  # seconds used for the messages/second figure
+
 
 class Metrics:
     def __init__(self):
@@ -17,6 +19,7 @@ class Metrics:
         self.bytes_in = 0           # application-layer payload bytes
         self.bytes_out = 0
         self._proc = deque(maxlen=1000)   # server processing times (seconds)
+        self._stamps = deque()            # arrival times of recent messages
 
     def connection_opened(self, sink):
         self.total_connections += 1
@@ -28,6 +31,7 @@ class Metrics:
     def message_received(self, is_new: bool):
         if is_new:
             self.received += 1
+            self._stamps.append(time.time())
         else:
             self.duplicates += 1
 
@@ -45,6 +49,9 @@ class Metrics:
 
     def snapshot(self) -> dict:
         now = time.time()
+        while self._stamps and now - self._stamps[0] > RATE_WINDOW:
+            self._stamps.popleft()
+        window = min(RATE_WINDOW, max(now - self.started, 1.0))
         return {
             "uptime_s": round(now - self.started, 1),
             "active_connections": len(self._open),
@@ -52,6 +59,7 @@ class Metrics:
             "messages_received": self.received,
             "duplicates_ignored": self.duplicates,
             "messages_delivered": self.delivered,
+            "msgs_per_sec": round(len(self._stamps) / window, 2),
             "bytes_in": self.bytes_in,
             "bytes_out": self.bytes_out,
         }
