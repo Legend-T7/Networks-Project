@@ -9,8 +9,18 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from server.db import Database, dm_key  # noqa: E402
+from server.hub import ChatError, Hub  # noqa: E402
+from server.metrics import Metrics  # noqa: E402
+
+def drain(sink):
+    out = []
+    while not sink.queue.empty():
+        out.append(sink.queue.get_nowait())
+    return out
 
 
+def msgs(events):
+    return [e for e in events if e["type"] == "msg"]
 def texts(rows):
     return [m["text"] for m in rows]
 
@@ -189,6 +199,113 @@ class AdminToolTest(unittest.TestCase):
         self.assertEqual(len(Database(":memory:").epoch), 12)
 
 
+class HubTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.db = make_db()
+        self.metrics = Metrics()
+        self.hub = Hub(self.db, self.metrics)
+        self.dm = dm_key("alice", "bob")
 
+    async def test_fan_out_reaches_only_members(self):
+        a, b, c = (self.hub.connect(u, "ws") for u in ("alice", "bob", "carol"))
+        for s in (a, b, c):
+            drain(s)
+        self.hub.send_message("alice", self.dm, "hello", "cid-00000001")
+        self.assertEqual(len(msgs(drain(a))), 1)     # echo to the sender's own device
+        self.assertEqual(len(msgs(drain(b))), 1)
+        self.assertEqual(msgs(drain(c)), [])
+
+    async def test_group_fan_out(self):
+        gid = self.db.create_group("alice", "Team A", ["bob"])
+        a, b, c = (self.hub.connect(u, "ws") for u in ("alice", "bob", "carol"))
+        for s in (a, b, c):
+            drain(s)
+        self.hub.send_message("alice", f"g:{gid}", "hi team", "cid-00000001")
+        self.assertEqual((len(msgs(drain(a))), len(msgs(drain(b))), len(msgs(drain(c)))), (1, 1, 0))
+        with self.assertRaises(ChatError):
+            self.hub.send_message("carol", f"g:{gid}", "let me in", "cid-00000002")
+
+    async def test_left_group_member_cannot_send(self):
+        gid = self.db.create_group("alice", "Team A", ["bob"])
+        self.db.leave_group(gid, "bob")
+        with self.assertRaises(ChatError):
+            self.hub.send_message("bob", f"g:{gid}", "still here?", "cid-00000001")
+
+    async def test_notify_reaches_all_devices_of_users(self):
+        a1, a2, b = self.hub.connect("alice", "ws"), self.hub.connect("alice", "sse"), self.hub.connect("bob", "ws")
+        for s in (a1, a2, b):
+            drain(s)
+        self.hub.notify(["alice"], {"type": "sync"})
+        self.assertEqual((drain(a1), drain(a2), drain(b)), ([{"type": "sync"}], [{"type": "sync"}], []))
+
+    async def test_special_characters_arrive_exactly_as_typed(self):
+        # Arabic, quotes, braces, pipe, backslash, literal \n and \t typed as characters,
+        # real line breaks and a real tab, leading/trailing spaces
+        tricky = '  مرحبا "quote" \'single\' {brace} [x] | pipe \\ back \\n literal \\t literal\nline 2\n\tindented line 3  '
+        b = self.hub.connect("bob", "ws")
+        drain(b)
+        self.hub.send_message("alice", self.dm, tricky, "cid-00000001")
+        self.assertEqual(msgs(drain(b))[0]["text"], tricky)                 # live delivery
+        self.assertEqual(self.db.messages_since("bob", 0)[0]["text"], tricky)   # stored / offline catch-up
+
+    async def test_quick_burst_stays_separate_and_ordered(self):
+        b = self.hub.connect("bob", "ws")
+        drain(b)
+        for i in range(20):
+            self.hub.send_message("alice", self.dm, f"n{i}", f"cid-{i:08d}")
+        got = msgs(drain(b))
+        self.assertEqual([m["text"] for m in got], [f"n{i}" for i in range(20)])
+        self.assertEqual([m["id"] for m in got], sorted(m["id"] for m in got))
+
+    async def test_retry_is_acknowledged_but_not_redelivered(self):
+        a, b = self.hub.connect("alice", "ws"), self.hub.connect("bob", "sse")
+        drain(a), drain(b)
+        _, new1 = self.hub.send_message("alice", self.dm, "hello", "cid-00000001")
+        _, new2 = self.hub.send_message("alice", self.dm, "hello", "cid-00000001")
+        self.assertEqual((new1, new2), (True, False))
+        self.assertEqual(len(msgs(drain(b))), 1)
+        self.assertEqual(self.metrics.duplicates, 1)
+
+    async def test_offline_catch_up_and_resume(self):
+        for i in range(3):
+            self.hub.send_message("alice", self.dm, f"m{i}", f"cid-0000000{i}")
+        b = self.hub.connect("bob", "ws", last_id=0)
+        got = drain(b)
+        self.assertEqual(got[0]["type"], "hello")
+        self.assertEqual(got[0]["epoch"], self.db.epoch)
+        self.assertEqual(texts(msgs(got)), ["m0", "m1", "m2"])
+        second_id = msgs(got)[1]["id"]
+        self.hub.disconnect(b)
+        b2 = self.hub.connect("bob", "ws", last_id=second_id)
+        self.assertEqual(texts(msgs(drain(b2))), ["m2"])
+
+    async def test_validation_and_access_control(self):
+        with self.assertRaises(ChatError):
+            self.hub.send_message("carol", self.dm, "sneaky", "cid-00000001")   # not her chat
+        with self.assertRaises(ChatError):
+            self.hub.send_message("alice", self.dm, "   ", "cid-00000002")      # empty
+        with self.assertRaises(ChatError):
+            self.hub.send_message("alice", self.dm, "x" * 5000, "cid-00000003")  # too long
+        with self.assertRaises(ChatError):
+            self.hub.send_message("alice", self.dm, "hi", "short")               # bad cid
+
+    async def test_closed_connection_does_not_affect_others(self):
+        a, b = self.hub.connect("alice", "ws"), self.hub.connect("bob", "ws")
+        drain(a), drain(b)
+        self.hub.disconnect(b)
+        self.hub.disconnect(b)                        # twice: must be harmless
+        self.hub.send_message("alice", self.dm, "still works", "cid-00000001")
+        self.assertEqual(len(msgs(drain(a))), 1)
+        self.assertEqual(self.metrics.snapshot()["active_connections"], 1)
+
+    async def test_metrics_snapshot(self):
+        self.hub.connect("alice", "ws")
+        self.hub.connect("bob", "sse")
+        self.hub.send_message("alice", self.dm, "hi", "cid-00000001")
+        snap = self.metrics.snapshot()
+        self.assertEqual(snap["active_by_protocol"], {"ws": 1, "sse": 1})
+        self.assertEqual(snap["messages_received"], 1)
+        self.assertEqual(snap["messages_delivered"], 2)
+        self.assertEqual(len(snap["connections"]), 2)
 if __name__ == "__main__":
     unittest.main()
