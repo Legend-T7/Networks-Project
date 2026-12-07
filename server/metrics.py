@@ -52,10 +52,14 @@ class Metrics:
         while self._stamps and now - self._stamps[0] > RATE_WINDOW:
             self._stamps.popleft()
         window = min(RATE_WINDOW, max(now - self.started, 1.0))
+        per_proto = {}
+        for s in self._open:
+            per_proto[s.proto] = per_proto.get(s.proto, 0) + 1
         avg_ms = (sum(self._proc) / len(self._proc) * 1000) if self._proc else 0.0
         return {
             "uptime_s": round(now - self.started, 1),
             "active_connections": len(self._open),
+            "active_by_protocol": per_proto,
             "total_connections": self.total_connections,
             "messages_received": self.received,
             "duplicates_ignored": self.duplicates,
@@ -64,4 +68,7 @@ class Metrics:
             "bytes_in": self.bytes_in,
             "bytes_out": self.bytes_out,
             "avg_processing_ms": round(avg_ms, 3),
+            "connections": [
+                {"user": s.user, "proto": s.proto, "since": round(now - s.since)}
+                for s in sorted(self._open, key=lambda s: s.since)],
         }
