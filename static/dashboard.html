@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NetChat Dashboard</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <style>
+    body { padding: 16px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; }
+    .tile { background: var(--panel); border-radius: 12px; padding: 12px; }
+    .tile b { display: block; font-size: 24px; }
+    .tile span { color: var(--muted); font-size: 12px; }
+    table { width: 100%; border-collapse: collapse; margin-top: 16px; background: var(--panel); border-radius: 12px; }
+    td, th { padding: 8px 12px; text-align: left; border-bottom: 1px solid var(--line); }
+  </style>
+</head>
+<body>
+  <h1>Server dashboard</h1>
+  <div class="grid" id="tiles"></div>
+  <table>
+    <thead><tr><th>User</th><th>Protocol</th><th>Connected for (s)</th></tr></thead>
+    <tbody id="conns"></tbody>
+  </table>
+  <script>
+    const fmt = (n) => n > 1048576 ? (n / 1048576).toFixed(2) + " MB" : n > 1024 ? (n / 1024).toFixed(1) + " KB" : n + " B";
+    async function tick() {
+      try {
+        const m = await (await fetch("/metrics")).json();
+        const proto = Object.entries(m.active_by_protocol).map(([k, v]) => `${k}: ${v}`).join(", ") || "-";
+        const tiles = [
+          ["Active connections", m.active_connections], ["By protocol", proto],
+          ["Messages / sec (10 s)", m.msgs_per_sec], ["Messages received", m.messages_received],
+          ["Copies delivered", m.messages_delivered], ["Duplicates ignored", m.duplicates_ignored],
+          ["Avg server processing", m.avg_processing_ms + " ms"], ["Bytes in", fmt(m.bytes_in)],
+          ["Bytes out", fmt(m.bytes_out)], ["Total connections ever", m.total_connections],
+          ["Uptime", Math.round(m.uptime_s) + " s"],
+        ];
+        document.getElementById("tiles").replaceChildren(...tiles.map(([label, value]) => {
+          const d = document.createElement("div"); d.className = "tile";
+          const b = document.createElement("b"); b.textContent = value;
+          const s = document.createElement("span"); s.textContent = label;
+          d.append(b, s); return d;
+        }));
+        document.getElementById("conns").replaceChildren(...m.connections.map((c) => {
+          const tr = document.createElement("tr");
+          for (const v of [c.user, c.proto, c.since]) { const td = document.createElement("td"); td.textContent = v; tr.append(td); }
+          return tr;
+        }));
+      } catch (e) { /* server restarting: try again next tick */ }
+    }
+    tick(); setInterval(tick, 1000);
+  </script>
+</body>
+</html>
