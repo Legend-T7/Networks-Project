@@ -335,3 +335,45 @@ async function refreshDirectory() {
 async function fetchGroup(gid) {
   try { S.info[gid] = await api("/api/groups/" + gid); if (S.chat === "g:" + gid) renderChat(); } catch { /* ignore */ }
 }
+
+/* ---------- connection (both protocols) ---------- */
+function setStatus(online) {
+  S.online = online;
+  const el = $("status");
+  el.textContent = online ? "online" : "offline";
+  el.className = "sub " + (online ? "online" : "offline");
+}
+function connect() {
+  clearTimeout(S.timer);
+  if (S.conn) { S.conn.onclose = S.conn.onerror = null; S.conn.close(); }
+  setStatus(false);
+  const q = `token=${encodeURIComponent(S.token)}&last_id=${S.lastId}`;
+  if (S.proto === "ws") {
+    const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws?${q}`);
+    S.conn = ws;
+    ws.onopen = () => { S.retry = 0; S.lastPong = Date.now(); setStatus(true); flushPending(); };
+    ws.onmessage = (e) => handle(JSON.parse(e.data));
+    ws.onclose = scheduleReconnect;
+  } else {
+    const es = new EventSource(`/sse?${q}`);   // the browser also resends Last-Event-ID by itself
+    S.conn = es;
+    es.onopen = () => { S.retry = 0; setStatus(true); flushPending(); };
+    es.onmessage = (e) => handle(JSON.parse(e.data));
+    es.onerror = () => { setStatus(false); if (es.readyState === EventSource.CLOSED) scheduleReconnect(); };
+  }
+}
+function scheduleReconnect() {
+  setStatus(false);
+  clearTimeout(S.timer);
+  S.timer = setTimeout(connect, Math.min(500 * 2 ** S.retry++, 8000));   // exponential back-off, max 8 s
+}
+setInterval(() => {   // heartbeat: detects a link that died without a close frame (phone left Wi-Fi)
+  if (S.proto !== "ws" || !S.conn || S.conn.readyState !== WebSocket.OPEN) return;
+  if (Date.now() - S.lastPong > 40000) { S.conn.onclose = null; S.conn.close(); scheduleReconnect(); return; }
+  S.conn.send(JSON.stringify({ type: "ping", t: Date.now() }));
+}, 15000);
+function reconnectNow() { if (S.user) { S.retry = 0; connect(); } }   // safe: catch-up uses last_id, duplicates are ignored
+document.addEventListener("visibilitychange", () => {   // phone unlocked / tab shown again
+  if (!document.hidden && (!S.online || (S.proto === "ws" && Date.now() - S.lastPong > 20000))) reconnectNow();
+});
+window.addEventListener("online", reconnectNow);   // network is back (e.g. airplane mode off): the old socket may be dead even if it looks open
