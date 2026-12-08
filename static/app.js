@@ -236,3 +236,102 @@ async function openInfo(refreshOnly) {
     renderChat();
   } catch (e) { toast(e.message); }
 }
+
+
+//helpers, login, chat list, connection and reconnect, button wiring
+
+/* ---------- small helpers ---------- */
+function uuid() {   // crypto.randomUUID needs HTTPS; getRandomValues also works over plain http
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+const dmKey = (a, b) => { const [x, y] = [a, b].sort(); return `d:${x}|${y}`; };
+const isGroup = (key) => key.startsWith("g:");
+const otherOf = (key) => key.slice(2).split("|").find((u) => u !== S.user) || S.user;
+function chatTitle(key) {
+  if (isGroup(key)) { const g = S.groups.find((x) => "g:" + x.id === key); return g ? g.name : "Group"; }
+  return otherOf(key);
+}
+function chatExists(key) {
+  return isGroup(key) ? S.groups.some((g) => "g:" + g.id === key) : S.dms.includes(otherOf(key));
+}
+function colorOf(name) {   // stable colour per name, used for avatars and sender names
+  let h = 0;
+  for (const c of name) h = (h * 31 + c.charCodeAt(0)) % 360;
+  return `hsl(${h} 45% 42%)`;
+}
+function setAvatar(el, name, group) {
+  el.textContent = group ? "\u{1F465}" : name.charAt(0);
+  el.style.background = colorOf(name);
+}
+function fmtTime(ts) {
+  const d = new Date(ts * 1000);
+  return d.toDateString() === new Date().toDateString()
+    ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+    : d.toLocaleDateString([], { day: "numeric", month: "short" });
+}
+function toast(text) {
+  const t = $("toast");
+  t.textContent = text; t.hidden = false;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => (t.hidden = true), 3000);
+}
+async function api(path, body) {
+  const opts = { headers: { "Content-Type": "application/json" } };
+  if (S.token) opts.headers.Authorization = "Bearer " + S.token;
+  if (body !== undefined) { opts.method = "POST"; opts.body = JSON.stringify(body); }
+  const res = await fetch(path, opts);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const e = new Error(typeof data.detail === "string" ? data.detail : "invalid input");
+    e.status = res.status;
+    throw e;
+  }
+  return data;
+}
+
+/* ---------- login ---------- */
+async function authenticate(kind) {
+  try {
+    const d = await api("/api/" + kind, { username: $("username").value.trim(), password: $("password").value });
+    S.token = d.token; S.user = d.username;
+    store.set(KEY.session, JSON.stringify({ token: d.token, user: d.username }));
+    await startApp();
+  } catch (e) { $("auth-error").textContent = e.message; }
+}
+function logout() { store.del(KEY.session); location.reload(); }
+
+async function startApp() {
+  loadCache();
+  $("auth").hidden = true; $("app").hidden = false;
+  $("proto").value = S.proto;
+  $("me-name").textContent = S.user;
+  setAvatar($("me-avatar"), S.user, false);
+  renderAll();
+  await refreshDirectory();
+  connect();
+  clearInterval(S.poll);
+  S.poll = setInterval(refreshDirectory, 15000);   // safety net; the server also pushes "sync" events
+}
+
+/* ---------- chat list from the server ---------- */
+async function refreshDirectory() {
+  try {
+    const d = await api("/api/directory");
+    // groups I left (or was removed from) disappear together with their cached messages
+    const gone = S.groups.filter((g) => !d.groups.some((n) => n.id === g.id));
+    for (const g of gone) for (const [id, m] of S.msgs) if (m.chat === "g:" + g.id) S.msgs.delete(id);
+    S.pending = S.pending.filter((p) => !gone.some((g) => p.chat === "g:" + g.id));
+    S.groups = d.groups; S.cleared = d.cleared;
+    for (const [id, m] of S.msgs) if (m.id <= (S.cleared[m.chat] || 0)) S.msgs.delete(id);   // chats I deleted
+    // direct chats = server list + any chat I already hold newer messages for (protects against a stale reply)
+    const names = new Set(d.dms);
+    for (const m of S.msgs.values()) if (!isGroup(m.chat)) names.add(otherOf(m.chat));
+    S.dms = [...names].sort();
+    if (S.chat && !chatExists(S.chat)) S.chat = null;
+    save(); renderAll();
+    if (S.chat && isGroup(S.chat)) fetchGroup(S.chat.slice(2));
+  } catch (e) { if (e.status === 401) logout(); /* other errors: offline, keep the cache */ }
+}
+async function fetchGroup(gid) {
+  try { S.info[gid] = await api("/api/groups/" + gid); if (S.chat === "g:" + gid) renderChat(); } catch { /* ignore */ }
+}
