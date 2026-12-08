@@ -5,6 +5,7 @@ Run from the project root:  python -m unittest discover -s tests -v
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -32,6 +33,7 @@ def make_db(*names):
     return db
 
 
+# accounts
 class AccountTest(unittest.TestCase):
     def test_register_login(self):
         db = make_db("alice")
@@ -48,6 +50,7 @@ class AccountTest(unittest.TestCase):
         self.assertEqual(db.list_dms("bob"), [])
 
 
+# direct chats
 class DirectChatTest(unittest.TestCase):
     def setUp(self):
         self.db = make_db()
@@ -105,6 +108,7 @@ class DirectChatTest(unittest.TestCase):
         self.assertEqual(texts(self.db.messages_since("bob", a)), ["2"])
         self.assertEqual(self.db.messages_since("carol", 0), [])
 
+# groups
 class GroupTest(unittest.TestCase):
     def setUp(self):
         self.db = make_db()
@@ -180,6 +184,7 @@ class GroupTest(unittest.TestCase):
         self.assertEqual(self.db._all("SELECT * FROM messages WHERE chat = ?", (self.key,)), [])
 
 
+# admin tool (manage.py)
 class AdminToolTest(unittest.TestCase):
     def test_delete_user_removes_everything(self):
         db = make_db()
@@ -199,6 +204,7 @@ class AdminToolTest(unittest.TestCase):
         self.assertEqual(len(Database(":memory:").epoch), 12)
 
 
+# hub - fake phones
 class HubTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.db = make_db()
@@ -238,6 +244,7 @@ class HubTest(unittest.IsolatedAsyncioTestCase):
         self.hub.notify(["alice"], {"type": "sync"})
         self.assertEqual((drain(a1), drain(a2), drain(b)), ([{"type": "sync"}], [{"type": "sync"}], []))
 
+    # encapsulation
     async def test_special_characters_arrive_exactly_as_typed(self):
         # Arabic, quotes, braces, pipe, backslash, literal \n and \t typed as characters,
         # real line breaks and a real tab, leading/trailing spaces
@@ -257,6 +264,7 @@ class HubTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([m["text"] for m in got], [f"n{i}" for i in range(20)])
         self.assertEqual([m["id"] for m in got], sorted(m["id"] for m in got))
 
+    # no duplication
     async def test_retry_is_acknowledged_but_not_redelivered(self):
         a, b = self.hub.connect("alice", "ws"), self.hub.connect("bob", "sse")
         drain(a), drain(b)
@@ -266,6 +274,7 @@ class HubTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(msgs(drain(b))), 1)
         self.assertEqual(self.metrics.duplicates, 1)
 
+    # no loss / sync after offline
     async def test_offline_catch_up_and_resume(self):
         for i in range(3):
             self.hub.send_message("alice", self.dm, f"m{i}", f"cid-0000000{i}")
@@ -289,6 +298,7 @@ class HubTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ChatError):
             self.hub.send_message("alice", self.dm, "hi", "short")               # bad cid
 
+    # closed socket
     async def test_closed_connection_does_not_affect_others(self):
         a, b = self.hub.connect("alice", "ws"), self.hub.connect("bob", "ws")
         drain(a), drain(b)
@@ -307,5 +317,71 @@ class HubTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(snap["messages_received"], 1)
         self.assertEqual(snap["messages_delivered"], 2)
         self.assertEqual(len(snap["connections"]), 2)
+
+
+# metrics
+class MetricsTest(unittest.TestCase):
+    class FakeSink:                              # stands in for one connected phone
+        def __init__(self, user, proto, since):
+            self.user, self.proto, self.since = user, proto, since
+
+    def setUp(self):
+        self.now = 1000.0
+        patcher = mock.patch("server.metrics.time.time", side_effect=lambda: self.now)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.m = Metrics()
+
+    def test_open_and_close_connections(self):
+        a, b = self.FakeSink("alice", "ws", 1000), self.FakeSink("bob", "sse", 1000)
+        self.m.connection_opened(a)
+        self.m.connection_opened(b)
+        self.m.connection_closed(b)
+        self.m.connection_closed(b)              # closing twice must not go below the real count
+        snap = self.m.snapshot()
+        self.assertEqual((snap["active_connections"], snap["total_connections"]), (1, 2))
+        self.assertEqual(snap["active_by_protocol"], {"ws": 1})
+
+    def test_rate_counts_only_the_last_10_seconds(self):
+        self.now = 1100.0                        # server has been up for 100 s
+        for _ in range(5):
+            self.m.message_received(True)        # 5 messages at t = 1100
+        self.now = 1105.0
+        self.assertEqual(self.m.snapshot()["msgs_per_sec"], 0.5)   # 5 messages / 10 s
+        self.now = 1111.0                        # 11 s later the burst has left the window
+        self.assertEqual(self.m.snapshot()["msgs_per_sec"], 0.0)
+        self.assertEqual(self.m.snapshot()["messages_received"], 5)  # the total never drops
+
+    def test_rate_right_after_start_uses_the_real_uptime(self):
+        self.now = 1002.0                        # only 2 s since start
+        for _ in range(4):
+            self.m.message_received(True)
+        self.assertEqual(self.m.snapshot()["msgs_per_sec"], 2.0)   # 4 / 2 s, not 4 / 10 s
+
+    def test_duplicates_are_counted_apart(self):
+        self.m.message_received(True)
+        self.m.message_received(False)
+        snap = self.m.snapshot()
+        self.assertEqual((snap["messages_received"], snap["duplicates_ignored"]), (1, 1))
+
+    def test_average_processing_time_in_ms(self):
+        self.assertEqual(self.m.snapshot()["avg_processing_ms"], 0.0)   # no messages yet
+        self.m.processing_time(0.001)
+        self.m.processing_time(0.003)
+        self.assertEqual(self.m.snapshot()["avg_processing_ms"], 2.0)
+
+    def test_processing_history_is_capped(self):
+        for _ in range(1500):
+            self.m.processing_time(0.001)
+        self.assertEqual(len(self.m._proc), 1000)  # memory stays bounded on a long demo
+
+    def test_byte_counters(self):
+        self.m.add_in(120)
+        self.m.add_out(300)
+        self.m.add_out(200)
+        snap = self.m.snapshot()
+        self.assertEqual((snap["bytes_in"], snap["bytes_out"]), (120, 500))
+
+
 if __name__ == "__main__":
     unittest.main()
