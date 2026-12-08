@@ -377,3 +377,99 @@ document.addEventListener("visibilitychange", () => {   // phone unlocked / tab 
   if (!document.hidden && (!S.online || (S.proto === "ws" && Date.now() - S.lastPong > 20000))) reconnectNow();
 });
 window.addEventListener("online", reconnectNow);   // network is back (e.g. airplane mode off): the old socket may be dead even if it looks open
+
+
+/* ---------- wiring ---------- */
+document.querySelectorAll("[data-close]").forEach((b) => (b.onclick = () => b.closest("dialog").close()));
+$("auth-form").onsubmit = (e) => { e.preventDefault(); authenticate("login"); };
+$("register").onclick = () => authenticate("register");
+$("btn-menu").onclick = () => $("dlg-menu").showModal();
+$("logout").onclick = logout;
+$("proto").onchange = (e) => { S.proto = e.target.value; store.set(KEY.proto, S.proto); S.retry = 0; connect(); };
+$("btn-back").onclick = () => { S.chat = null; renderAll(); };
+$("chat-head").onclick = () => { if (S.chat && isGroup(S.chat)) openInfo(); };
+$("btn-info").onclick = () => openInfo();
+
+const ta = $("text");
+function fitComposer() { ta.style.height = "auto"; ta.style.height = Math.min(ta.scrollHeight, 120) + "px"; }
+ta.addEventListener("input", fitComposer);
+ta.addEventListener("keydown", (e) => {   // desktop: Enter sends, Shift+Enter = new line; phones: Enter = new line, button sends
+  if (e.key === "Enter" && !e.shiftKey && !window.matchMedia("(pointer: coarse)").matches) {
+    e.preventDefault();
+    $("composer").requestSubmit();
+  }
+});
+$("composer").onsubmit = (e) => {
+  e.preventDefault();
+  const text = ta.value;                    // sent exactly as typed
+  if (text.trim() && S.chat) { send(text); ta.value = ""; fitComposer(); }
+};
+
+$("btn-new-chat").onclick = () => { $("chat-user").value = ""; $("chat-error").textContent = ""; $("dlg-chat").showModal(); $("chat-user").focus(); };
+$("chat-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const username = $("chat-user").value.trim();
+  if (!username) return;
+  try {
+    const d = await api("/api/chats/open", { username });
+    $("dlg-chat").close();
+    await refreshDirectory();
+    selectChat(d.chat);
+  } catch (err) { $("chat-error").textContent = err.message; }
+};
+
+$("btn-new-group").onclick = () => {
+  $("group-name").value = ""; $("group-members").value = ""; $("group-error").textContent = "";
+  $("dlg-group").showModal(); $("group-name").focus();
+};
+$("group-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const name = $("group-name").value.trim();
+  const members = $("group-members").value.split(",").map((s) => s.trim()).filter(Boolean);
+  try {
+    const d = await api("/api/groups/create", { name, members });
+    $("dlg-group").close();
+    await refreshDirectory();
+    selectChat("g:" + d.id);
+  } catch (err) { $("group-error").textContent = err.message; }
+};
+
+$("info-add").onsubmit = async (e) => {
+  e.preventDefault();
+  const username = $("info-user").value.trim();
+  if (!username) return;
+  try {
+    await api(`/api/groups/${S.chat.slice(2)}/add`, { username });
+    $("info-user").value = "";
+    openInfo(true);
+  } catch (err) { $("info-error").textContent = err.message; }
+};
+$("info-leave").onclick = async () => {
+  if (!confirm("Leave this group? You will stop receiving its messages.")) return;
+  try {
+    await api(`/api/groups/${S.chat.slice(2)}/leave`, {});
+    $("dlg-info").close();
+    S.chat = null;
+    await refreshDirectory();
+  } catch (err) { $("info-error").textContent = err.message; }
+};
+
+$("btn-delete").onclick = async () => {
+  if (!confirm("Delete this chat? The messages are removed for you only.")) return;
+  const other = otherOf(S.chat), key = S.chat;
+  try {
+    await api("/api/chats/delete", { username: other });
+    for (const [id, m] of S.msgs) if (m.chat === key) S.msgs.delete(id);
+    S.pending = S.pending.filter((p) => p.chat !== key);
+    S.dms = S.dms.filter((u) => u !== other);
+    S.chat = null;
+    await refreshDirectory();
+  } catch (err) { toast(err.message); }
+};
+
+(async () => {   // resume a saved session
+  try {
+    const s = JSON.parse(store.get(KEY.session) || "null");
+    if (s) { S.token = s.token; S.user = s.user; await startApp(); }
+  } catch { /* fall through to the login form */ }
+})();
