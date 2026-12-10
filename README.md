@@ -95,31 +95,29 @@ Validation: id format, non-empty text, max 2000 chars, sender must belong to the
 - Shows: active connections (total, per protocol, per user), messages/s (10 s window), received, delivered copies, duplicates ignored, bytes in/out (application payload), average server processing time.
 
 ## 5. Performance evaluation
-Run `python benchmark.py --host <ip> --receivers 1 10 50 --messages 100 --csv results/<name>.csv` (one sender, N receivers; latency = arrival minus send time on one clock). Every message is numbered, so each run also counts missing and duplicate messages. Raw samples are saved in `results/`. Each table states its setup: protocol, number of receivers, message size (about 25 characters), messages per run, and distance to the access point.
+- Setup: Windows 11 laptop (Intel Core), Python 3.14. Server and `benchmark.py` on the same laptop (localhost, no Wi-Fi). One sender, N receivers in one group, 100 messages per run, about 20 characters each. Latency = arrival time minus send time on one clock.
 
-| Metric 1: latency vs network conditions | delivered | missing | duplicates | avg ms | median ms | p95 ms |
-|---|---|---|---|---|---|---|
-| localhost | | | | | | |
-| Wi-Fi, near access point | | | | | | |
-| Wi-Fi, far from access point | | | | | | |
+| protocol | receivers | delivered | missing | duplicates | avg ms | median ms | p95 ms |
+|---|---|---|---|---|---|---|---|
+| ws | 1 | 100/100 | 0 | 0 | 6.8 | 6.9 | 10.9 |
+| ws | 10 | 1000/1000 | 0 | 0 | 9.0 | 9.0 | 13.1 |
+| ws | 50 | 5000/5000 | 0 | 0 | 12.3 | 11.4 | 20.8 |
+| sse | 1 | 100/100 | 0 | 0 | 22.2 | 25.7 | 29.7 |
+| sse | 10 | 1000/1000 | 0 | 0 | 22.4 | 26.4 | 31.3 |
+| sse | 50 | 5000/5000 | 0 | 0 | 30.2 | 30.7 | 47.9 |
 
-| Metric 2: WebSocket vs HTTP+SSE | receivers | delivered | avg ms | median ms | p95 ms |
-|---|---|---|---|---|---|
-| ws | 10 | | | | |
-| sse | 10 | | | | |
-
-| Metric 3: scalability | receivers | delivered | avg ms | p95 ms |
-|---|---|---|---|---|
-| ws | 1 | | | |
-| ws | 10 | | | |
-| ws | 50 | | | |
+- **Metric 1, latency:** WebSocket averages 6.8 ms with one receiver (p95 10.9 ms).
+- **Metric 2, protocol comparison:** WebSocket is about 3 times faster than HTTP+SSE (6.8 vs 22.2 ms). WebSocket sends a small frame on an open connection; SSE sends each message as a new HTTP POST.
+- **Metric 3, scalability:** from 1 to 50 receivers WebSocket goes from 6.8 to 12.3 ms and SSE from 22.2 to 30.2 ms, because the server copies each message to every receiver.
+- **Reliability:** 0 missing and 0 duplicate copies in every run.
+- **Additional-feature comparison (bytes per message, from `/metrics`, 100 messages):** WebSocket 95 bytes in, HTTP+SSE 79 bytes in. Only the payload is counted, so SSE's HTTP headers are not included. `bytes_out` also counts chat history sent on connect, so it is not used per message.
 
 ## 6. Run
 ```bash
 python -m venv .venv && .venv\Scripts\activate     # macOS/Linux: source .venv/bin/activate
 pip install -r requirements.txt                    # Python 3.10+
 python run.py                                      # prints the URLs (port 8080)
-python -m unittest discover -s tests -v            # optional: 38 unit tests
+python -m unittest discover -s tests -v            # optional: 31 unit tests
 python manage.py users | delete <name> | reset     # admin tool (stop the server first)
 ```
 Demo checklist: allow TCP 8080 in the firewall, AP isolation off, same Wi-Fi or hotspot, phone screen timeout set to 10 minutes, `/dashboard` open on the laptop.
@@ -131,10 +129,10 @@ run.py  manage.py  benchmark.py  requirements.txt
 server/  main.py (routes)  hub.py (validate/store/fan-out)  db.py (SQLite)  metrics.py
 static/  web client served to the phones: index.html  style.css  app.js  dashboard.html
 tests/   test_core.py
-results/ raw benchmark samples (CSV)
 ```
 
 ## 8. Limitations
 - Plain HTTP/WS: unencrypted on the LAN (HTTPS/WSS or E2E encryption would be next); tokens travel in the URL for `/ws` and `/sse`.
 - One process and synchronous SQLite: fine for tens of clients, not thousands.
 - Only admins add members; there is no "remove member" action.
+- Performance numbers come from one laptop over localhost, so they show protocol and scaling differences, not real Wi-Fi delay.
