@@ -74,7 +74,7 @@ class Hub:
             raise ChatError("bad message id")
         if not isinstance(text, str) or not text.strip():
             raise ChatError("empty message")
-        text = text.strip()
+        #we don't strip the message , left as is
         if len(text) > MAX_TEXT:
             raise ChatError(f"message too long (max {MAX_TEXT} characters)")
         if not isinstance(chat, str) or not self.db.can_access(user, chat):
