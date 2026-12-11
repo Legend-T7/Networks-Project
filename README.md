@@ -5,24 +5,26 @@ Stack: **Python + FastAPI (uvicorn), SQLite, plain HTML/CSS/JavaScript** (no bui
 **Additional features:** (1) user registration with persistent history across devices, (2) group chat with admins.
 
 ## 1. Architecture
-```
- Phones  ──  Protocol A: WebSocket + JSON  /ws                    ┌───────────────────────┐
- (browser)   Protocol B: HTTP POST + SSE   /api/send, /sse  ───►  │ FastAPI + uvicorn     │
-             TCP port 8080 over Wi-Fi                             │  Hub ─► SQLite        │
- Laptop browser: /dashboard  ◄──── /metrics ◄─────────────────────│  Metrics              │
-                                                                  └───────────────────────┘
-```
+
+| Phones (browser) | Wi-Fi, TCP port 8080 | Laptop server (FastAPI + uvicorn) |
+|---|---|---|
+| Chat page (`static/`) | **Protocol A:** WebSocket + JSON on `/ws` | Hub, then SQLite |
+| Chat page (`static/`) | **Protocol B:** HTTP POST `/api/send` + SSE `/sse` | Hub, then SQLite |
+| Laptop browser: `/dashboard` | HTTP GET `/metrics` | Metrics counters |
+
 - **Hub** (`server/hub.py`) validates, stores and fans out every message. Both protocols call it, so delivery rules are identical.
 - Each connection is a `Sink` (asyncio queue); protocol handlers only translate wire format <-> queue.
 - **SQLite** (`server/db.py`): accounts, groups and members, direct-chat state, message log.
 
 ## 2. Design decisions per layer
 **Network / Link**
+
 - All devices on one WLAN (same subnet, no routing/NAT). Server binds `0.0.0.0:8080` (all interfaces); `127.0.0.1` would be unreachable from phones.
 - `run.py` finds the laptop's LAN IP and prints `http://<ip>:8080` (DHCP can change it).
 - Pitfalls: firewall must allow TCP 8080; router "client isolation" must be off.
 
 **Transport**
+
 - **TCP only** (WebSocket and HTTP/SSE both run on TCP): reliable, ordered byte stream per connection.
 - Many clients: one uvicorn process, one asyncio event loop, one TCP connection per client.
 - Bi-directional: WebSocket is full duplex; Protocol B uses POST (up) + SSE (down).
@@ -31,6 +33,7 @@ Stack: **Python + FastAPI (uvicorn), SQLite, plain HTML/CSS/JavaScript** (no bui
 - Closed sockets: errors are caught per connection and a `finally` block removes the sink (idempotent); other clients are unaffected.
 
 **Reliability: no loss, no duplication, instant sync**
+
 | Requirement | Mechanism |
 |---|---|
 | No loss (server) | Message is **stored in SQLite before** it is delivered or acknowledged |
@@ -71,12 +74,14 @@ Validation: id format, non-empty text, max 2000 chars, sender must belong to the
 
 ## 3. Additional functionality
 **A. Registration and persistent history**
+
 - `POST /api/register|login` return a session token; passwords stored as salted PBKDF2-SHA256 (100k iterations).
 - All messages persist; a new device connects with `last_id=0` and receives everything it is allowed to see.
 - Main design decision: a message is saved **before** it is acknowledged, so a server restart loses nothing that was accepted.
 - Known limits: no password reset, tokens never expire, no rate limiting on login.
 
 **B. Group chat with admins (WhatsApp-style)**
+
 - A group has a numeric id, so **names may contain spaces and need not be unique**. Chat key `g:<id>`.
 - No joining by name: you are only in a group if someone added you.
 - Creator is **admin**. Only admins can **add members** and **make other members admins**.
@@ -87,14 +92,17 @@ Validation: id format, non-empty text, max 2000 chars, sender must belong to the
 - Known limits: no "remove member"; admins cannot be demoted; a new member never sees older messages.
 
 **Direct chats**
+
 - Start one by typing a username (`POST /api/chats/open`). Key `d:<a>|<b>` (names sorted, so both sides share it).
 - **Delete chat** removes it for you only (`dm_state.cleared_id`); the other person keeps theirs; it reappears if a new message arrives.
 
 ## 4. Monitoring
+
 - `GET /metrics` (JSON) and `/dashboard` (auto-refreshing page for the laptop during the demo).
 - Shows: active connections (total, per protocol, per user), messages/s (10 s window), received, delivered copies, duplicates ignored, bytes in/out (application payload), average server processing time.
 
 ## 5. Performance evaluation
+
 - Setup: Windows 11 laptop (Intel Core), Python 3.14. Server and `benchmark.py` on the same laptop (localhost, no Wi-Fi). One sender, N receivers in one group, 100 messages per run, about 20 characters each. Latency = arrival time minus send time on one clock.
 
 | protocol | receivers | delivered | missing | duplicates | avg ms | median ms | p95 ms |
@@ -117,7 +125,7 @@ Validation: id format, non-empty text, max 2000 chars, sender must belong to the
 python -m venv .venv && .venv\Scripts\activate     # macOS/Linux: source .venv/bin/activate
 pip install -r requirements.txt                    # Python 3.10+
 python run.py                                      # prints the URLs (port 8080)
-python -m unittest discover -s tests -v            # optional: 31 unit tests
+python -m unittest discover -s tests -v            # optional: 38 unit tests
 python manage.py users | delete <name> | reset     # admin tool (stop the server first)
 ```
 Demo checklist: allow TCP 8080 in the firewall, AP isolation off, same Wi-Fi or hotspot, phone screen timeout set to 10 minutes, `/dashboard` open on the laptop.
@@ -132,6 +140,7 @@ tests/   test_core.py
 ```
 
 ## 8. Limitations
+
 - Plain HTTP/WS: unencrypted on the LAN (HTTPS/WSS or E2E encryption would be next); tokens travel in the URL for `/ws` and `/sse`.
 - One process and synchronous SQLite: fine for tens of clients, not thousands.
 - Only admins add members; there is no "remove member" action.
