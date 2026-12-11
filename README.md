@@ -57,7 +57,10 @@ Stack: **Python + FastAPI (uvicorn), SQLite, plain HTML/CSS/JavaScript** (no bui
 | server to client | `error` | `cid`, `detail`: rejected (empty, too long, no access) |
 | server to client | `pong` / `sync` | echo of `t` / "your chat list changed, refetch it" |
 
-Rules: connection is refused (close code 4401) without a valid token; right after `hello` the server sends every message with `id > last_id` that the user may see; a repeated `cid` is acknowledged but never delivered twice; `chat` is `g:<id>` (group) or `d:<a>|<b>` (direct, names sorted); text is stored and delivered exactly as typed.
+- Connection is refused (close code 4401) without a valid token.
+- Right after `hello` the server sends every message with `id > last_id` that the user may see.
+- A repeated `cid` is acknowledged but never delivered twice.
+- `chat` is `g:<id>` (group) or `d:<a>|<b>` (direct, names sorted); text is stored and delivered exactly as typed.
 
 **Protocol B: HTTP + Server-Sent Events.** Two separate channels over TCP.
 
@@ -66,11 +69,17 @@ Rules: connection is refused (close code 4401) without a valid token; right afte
 | up | `POST /api/send`, header `Authorization: Bearer <T>`, JSON `{cid, chat, text}`; reply `{cid, id, duplicate}`; 400 with `detail` if rejected |
 | down | `GET /sse?token=<T>&last_id=<N>` answers `text/event-stream`: `retry: 2000`, then per event `id: <n>` + `data: <JSON event>` + blank line (`hello`, `msg`, `sync` as above; `ack`/`error` are the HTTP reply instead); `: keepalive` every 15 s |
 
-Rules: after an automatic reconnect the browser sends `Last-Event-ID`, and the server resumes after the larger of it and `last_id`.
+- After an automatic reconnect the browser sends `Last-Event-ID`, and the server resumes after the larger of it and `last_id`.
 
-**Difference:** A is one stateful two-way connection with small frames and acknowledgements on the same channel. B splits sending (a normal HTTP request per message, headers every time) from receiving (one-way stream); it is simpler to test with `curl` and passes through ordinary HTTP proxies, but costs more bytes per message and needs a separate request for each acknowledgement.
+**Difference between A and B:**
 
-Validation: id format, non-empty text, max 2000 chars, sender must belong to the chat. Text is inserted into the page with `textContent` (no HTML injection).
+- A is one stateful two-way connection with small frames and acknowledgements on the same channel.
+- B splits sending (a normal HTTP request per message, headers every time) from receiving (one-way stream), and needs a separate request for each acknowledgement.
+- B is simpler to test with `curl` and passes through ordinary HTTP proxies, but costs more bytes per message.
+
+**Validation**
+
+- Checks: id format, non-empty text, max 2000 chars, sender in the chat; shown with `textContent` (no HTML injection).
 
 ## 3. Additional functionality
 **A. Registration and persistent history**
@@ -103,7 +112,7 @@ Validation: id format, non-empty text, max 2000 chars, sender must belong to the
 
 ## 5. Performance evaluation
 
-- Setup: Windows 11 laptop (Intel Core), Python 3.14. Server and `benchmark.py` on the same laptop (localhost, no Wi-Fi). One sender, N receivers in one group, 100 messages per run, about 20 characters each. Latency = arrival time minus send time on one clock.
+- Setup: Windows 11 laptop (Intel Core), Python 3.14. Server and `benchmark.py` on the same laptop (localhost, no Wi-Fi, distance: none). One sender, N receivers in one group, 100 messages per run, about 20 characters each. Latency = arrival time minus send time on one clock.
 
 | protocol | receivers | delivered | missing | duplicates | avg ms | median ms | p95 ms |
 |---|---|---|---|---|---|---|---|
@@ -114,7 +123,7 @@ Validation: id format, non-empty text, max 2000 chars, sender must belong to the
 | sse | 10 | 1000/1000 | 0 | 0 | 22.4 | 26.4 | 31.3 |
 | sse | 50 | 5000/5000 | 0 | 0 | 30.2 | 30.7 | 47.9 |
 
-- **Metric 1, latency:** WebSocket averages 6.8 ms with one receiver (p95 10.9 ms).
+- **Metric 1, latency:** WebSocket averages 6.8 ms with one receiver (p95 10.9 ms). Latency is low because the server and all clients run on one laptop, so there is no Wi-Fi delay; most of the time is the server checking, saving and copying the message. The p95 is close to the average, so delivery time is steady.
 - **Metric 2, protocol comparison:** WebSocket is about 3 times faster than HTTP+SSE (6.8 vs 22.2 ms). WebSocket sends a small frame on an open connection; SSE sends each message as a new HTTP POST.
 - **Metric 3, scalability:** from 1 to 50 receivers WebSocket goes from 6.8 to 12.3 ms and SSE from 22.2 to 30.2 ms, because the server copies each message to every receiver.
 - **Reliability:** 0 missing and 0 duplicate copies in every run.
@@ -122,11 +131,14 @@ Validation: id format, non-empty text, max 2000 chars, sender must belong to the
 
 ## 6. Run
 ```bash
-python -m venv .venv && .venv\Scripts\activate     # macOS/Linux: source .venv/bin/activate
-pip install -r requirements.txt                    # Python 3.10+
-python run.py                                      # prints the URLs (port 8080)
-python -m unittest discover -s tests -v            # optional: 38 unit tests
-python manage.py users | delete <name> | reset     # admin tool (stop the server first)
+python -m venv .venv
+.venv\Scripts\activate          # macOS/Linux: source .venv/bin/activate
+pip install -r requirements.txt  # Python 3.10+
+python run.py                    # prints the URLs (port 8080)
+python -m unittest discover -s tests -v   # 38 unit tests
+python manage.py users           # list accounts (stop the server first)
+python manage.py delete <name>   # remove one account
+python manage.py reset           # wipe the whole database
 ```
 Demo checklist: allow TCP 8080 in the firewall, AP isolation off, same Wi-Fi or hotspot, phone screen timeout set to 10 minutes, `/dashboard` open on the laptop.
 Offline test: airplane mode on phone B, send from A, switch it off: messages appear with no refresh and no duplicates.
@@ -134,14 +146,14 @@ Offline test: airplane mode on phone B, send from A, switch it off: messages app
 ## 7. Layout
 ```
 run.py  manage.py  benchmark.py  requirements.txt
-server/  main.py (routes)  hub.py (validate/store/fan-out)  db.py (SQLite)  metrics.py
-static/  web client served to the phones: index.html  style.css  app.js  dashboard.html
-tests/   test_core.py
+server/   main.py  hub.py  db.py  metrics.py
+static/   index.html  style.css  app.js  dashboard.html
+tests/    test_core.py
 ```
+- `main.py` routes, `hub.py` validate/store/fan out, `db.py` SQLite, `metrics.py` counters, `static/` phone client.
 
 ## 8. Limitations
 
 - Plain HTTP/WS: unencrypted on the LAN (HTTPS/WSS or E2E encryption would be next); tokens travel in the URL for `/ws` and `/sse`.
 - One process and synchronous SQLite: fine for tens of clients, not thousands.
-- Only admins add members; there is no "remove member" action.
-- Performance numbers come from one laptop over localhost, so they show protocol and scaling differences, not real Wi-Fi delay.
+- No "remove member" action. Performance numbers come from one laptop over localhost, not real Wi-Fi.
