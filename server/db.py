@@ -95,15 +95,18 @@ class Database:
             self._conn.commit()
             return cur
 
+    # passwords: salted PBKDF2-SHA256, 100k rounds, never stored as plain text
     @staticmethod
     def _hash(password: str, salt_hex: str) -> str:
         return hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt_hex), 100_000).hex()
 
+    # login token (session)
     def _new_session(self, username: str) -> str:
         token = secrets.token_urlsafe(24)
         self._run("INSERT INTO sessions VALUES (?, ?)", (token, username))
         return token
 
+    # highest message id (sent in hello as max_id)
     def last_id(self) -> int:
         """Highest message id ever assigned (never decreases, even if messages are deleted)."""
         rows = self._all("SELECT seq FROM sqlite_sequence WHERE name = 'messages'")
@@ -279,9 +282,11 @@ class Database:
                 return sorted({a, b})
         return []
 
+    # member check: only members can send / read
     def can_access(self, user: str, chat: str) -> bool:
         return user in self.chat_members(chat)
 
+    # save message; same sender + cid twice -> no duplicate (UNIQUE)
     def add_message(self, sender: str, chat: str, text: str, cid: str):
         """Persist a message. Returns (row, is_new). Re-sending the same cid is a no-op."""
         with self._lock:
@@ -292,12 +297,14 @@ class Database:
                 self._conn.commit()
                 row = self._conn.execute("SELECT * FROM messages WHERE id = ?", (cur.lastrowid,)).fetchone()
                 return dict(row), True
+            # duplicate cid: return the old message, is_new = False
             except sqlite3.IntegrityError:
                 self._conn.rollback()
                 row = self._conn.execute(
                     "SELECT * FROM messages WHERE sender = ? AND cid = ?", (sender, cid)).fetchone()
                 return dict(row), False
 
+    # catch-up: messages after last_id (offline / reconnect)
     def messages_since(self, user: str, last_id: int):
         """Every visible message with id > last_id in chats this user belongs to (offline catch-up).
 
