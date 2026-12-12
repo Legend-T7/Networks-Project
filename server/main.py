@@ -41,6 +41,7 @@ class Credentials(BaseModel):
     password: str
 
 
+# registration
 @app.post("/api/register")
 async def register(c: Credentials):
     name = c.username.strip()
@@ -51,6 +52,7 @@ async def register(c: Credentials):
     return {"token": token, "username": name}
 
 
+# login
 @app.post("/api/login")
 async def login(c: Credentials):
     name = c.username.strip()
@@ -78,6 +80,7 @@ class UserBody(BaseModel):
     username: str
 
 
+# direct chat: open / delete
 @app.post("/api/chats/open")
 async def open_chat(body: UserBody, user: str = Depends(auth)):
     try:
@@ -100,6 +103,7 @@ class GroupCreate(BaseModel):
     members: list[str] = []
 
 
+# group chat: create, info, add member, make admin, leave
 @app.post("/api/groups/create")
 async def create_group(body: GroupCreate, user: str = Depends(auth)):
     try:
@@ -153,11 +157,13 @@ async def leave_group(gid: int, user: str = Depends(auth)):
 async def ws_endpoint(ws: WebSocket, token: str = "", last_id: int = 0):
     user = db.user_for_token(token) if token else None
     if not user:
+        # wrong token -> close with code 4401
         await ws.close(code=4401)
         return
     await ws.accept()
     sink = hub.connect(user, "ws", last_id)
 
+    # writer: server -> phone (takes events from the mailbox)
     async def writer():
         """Drain the sink queue into the socket."""
         try:
@@ -168,6 +174,7 @@ async def ws_endpoint(ws: WebSocket, token: str = "", last_id: int = 0):
         except Exception:
             pass  # socket closed; the reader loop below notices and cleans up
 
+    # reader: phone -> server (send / ping)
     writer_task = asyncio.create_task(writer())
     try:
         while True:
@@ -179,12 +186,14 @@ async def ws_endpoint(ws: WebSocket, token: str = "", last_id: int = 0):
             except (json.JSONDecodeError, AttributeError):
                 sink.push({"type": "error", "detail": "malformed JSON frame"})
                 continue
+            # send -> ack (or error)
             if kind == "send":
                 try:
                     msg, _ = hub.send_message(user, frame.get("chat"), frame.get("text"), frame.get("cid"))
                     sink.push({"type": "ack", "cid": msg["cid"], "id": msg["id"]})
                 except ChatError as e:
                     sink.push({"type": "error", "cid": frame.get("cid"), "detail": str(e)})
+            # ping -> pong (heartbeat)
             elif kind == "ping":
                 sink.push({"type": "pong", "t": frame.get("t")})
             else:
@@ -193,6 +202,7 @@ async def ws_endpoint(ws: WebSocket, token: str = "", last_id: int = 0):
         pass
     except Exception:
         pass  # any broken socket only affects this client
+    # connection closed -> remove device
     finally:
         writer_task.cancel()
         hub.disconnect(sink)
@@ -205,6 +215,7 @@ class SendBody(BaseModel):
     cid: str
 
 
+# protocol B up: HTTP POST, the reply is the ack
 @app.post("/api/send")
 async def api_send(body: SendBody, request: Request, user: str = Depends(auth)):
     metrics.add_in(int(request.headers.get("content-length", 0)))
@@ -215,6 +226,7 @@ async def api_send(body: SendBody, request: Request, user: str = Depends(auth)):
     return {"cid": msg["cid"], "id": msg["id"], "duplicate": not is_new}
 
 
+# protocol B down: SSE stream, resume with Last-Event-ID
 @app.get("/sse")
 async def sse_endpoint(request: Request, token: str = "", last_id: int = 0,
                        last_event_id: str | None = Header(default=None)):
@@ -234,12 +246,14 @@ async def sse_endpoint(request: Request, token: str = "", last_id: int = 0,
                 try:
                     event = await asyncio.wait_for(sink.queue.get(), timeout=15)
                 except asyncio.TimeoutError:
+                    # nothing for 15 s: check phone still there, send keepalive
                     if await request.is_disconnected():
                         return
                     yield ": keepalive\n\n"
                     continue
                 data = json.dumps(event, separators=(",", ":"))
                 metrics.add_out(len(data.encode()))
+                # message id as SSE id (for Last-Event-ID resume)
                 prefix = f"id: {event['id']}\n" if event["type"] == "msg" else ""
                 yield f"{prefix}data: {data}\n\n"
         finally:
@@ -250,6 +264,7 @@ async def sse_endpoint(request: Request, token: str = "", last_id: int = 0,
 
 
 # ---------------------------------------------------------------- monitoring and static files
+# metrics for the dashboard
 @app.get("/metrics")
 async def get_metrics():
     return metrics.snapshot()
