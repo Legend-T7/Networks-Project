@@ -212,6 +212,7 @@ class HubTest(unittest.IsolatedAsyncioTestCase):
         self.hub = Hub(self.db, self.metrics)
         self.dm = dm_key("alice", "bob")
 
+    # bi-directional / only the right phones
     async def test_fan_out_reaches_only_members(self):
         a, b, c = (self.hub.connect(u, "ws") for u in ("alice", "bob", "carol"))
         for s in (a, b, c):
@@ -255,6 +256,7 @@ class HubTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(msgs(drain(b))[0]["text"], tricky)                 # live delivery
         self.assertEqual(self.db.messages_since("bob", 0)[0]["text"], tricky)   # stored / offline catch-up
 
+    # encapsulation (quick burst)
     async def test_quick_burst_stays_separate_and_ordered(self):
         b = self.hub.connect("bob", "ws")
         drain(b)
