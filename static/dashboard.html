@@ -24,10 +24,12 @@
   </table>
   <script>
     const fmt = (n) => n > 1048576 ? (n / 1048576).toFixed(2) + " MB" : n > 1024 ? (n / 1024).toFixed(1) + " KB" : n + " B";
+    // ask metrics.py (/metrics) for the numbers
     async function tick() {
       try {
         const m = await (await fetch("/metrics")).json();
         const proto = Object.entries(m.active_by_protocol).map(([k, v]) => `${k}: ${v}`).join(", ") || "-";
+        // tiles
         const tiles = [
           ["Active connections", m.active_connections], ["By protocol", proto],
           ["Messages / sec (10 s)", m.msgs_per_sec], ["Messages received", m.messages_received],
@@ -42,6 +44,7 @@
           const s = document.createElement("span"); s.textContent = label;
           d.append(b, s); return d;
         }));
+        // connected users table
         document.getElementById("conns").replaceChildren(...m.connections.map((c) => {
           const tr = document.createElement("tr");
           for (const v of [c.user, c.proto, c.since]) { const td = document.createElement("td"); td.textContent = v; tr.append(td); }
@@ -49,6 +52,7 @@
         }));
       } catch (e) { /* server restarting: try again next tick */ }
     }
+    // refresh every 1 second
     tick(); setInterval(tick, 1000);
   </script>
 </body>
