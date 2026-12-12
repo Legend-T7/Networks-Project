@@ -29,6 +29,7 @@ import urllib.error
 import urllib.request
 
 
+# talking to the server
 def http(base, path, body=None, token=None):
     req = urllib.request.Request(base + path, method="POST" if body is not None else "GET")
     req.add_header("Content-Type", "application/json")
@@ -47,6 +48,7 @@ def get_token(base, name):
         return http(base, "/api/login", creds)["token"]
 
 
+# receivers: time each message and note its number
 def record(lat, run, chat, ev, got):
     """Store latency and message number for a benchmark message of this run (ignore anything else)."""
     if ev.get("type") == "msg" and ev["chat"] == chat:
@@ -76,6 +78,7 @@ def sse_receiver(base, token, run, chat, lat, got, streams):
         pass                                 # stream was closed by run_once: normal end
 
 
+# one run: 1 sender, n receivers in a new group
 async def run_once(base, proto, n_receivers, n_messages, interval, writer=None):
     run = secrets.token_hex(4)
     sender = get_token(base, "bench_sender")
@@ -98,6 +101,7 @@ async def run_once(base, proto, n_receivers, n_messages, interval, writer=None):
         body = {"cid": secrets.token_hex(8), "chat": chat, "text": text}
         await asyncio.to_thread(http, base, "/api/send", body, sender)
 
+    # send numbered messages with the send time inside the text
     if proto == "ws":
         import websockets
         async with websockets.connect(base.replace("http", "ws", 1) + f"/ws?token={sender}") as ws:
@@ -119,6 +123,7 @@ async def run_once(base, proto, n_receivers, n_messages, interval, writer=None):
             pass
 
     expected = n_receivers * n_messages
+    # loss and duplicate check
     # missing = numbers a receiver never got; duplicates = numbers it got more than once
     missing = sum(n_messages - len(set(g)) for g in gots)
     dups = sum(len(g) - len(set(g)) for g in gots)
@@ -128,11 +133,13 @@ async def run_once(base, proto, n_receivers, n_messages, interval, writer=None):
             writer.writerow([proto, n_receivers, n_messages, f"{x:.3f}"])
     if not ms:
         return f"| {proto} | {n_receivers} | 0/{expected} | {missing} | {dups} | - | - | - |"
+    # p95 = 95% of messages were faster than this
     p95 = ms[min(len(ms) - 1, int(len(ms) * 0.95))]
     return (f"| {proto} | {n_receivers} | {len(ms)}/{expected} | {missing} | {dups} | {statistics.mean(ms):.1f} | "
             f"{statistics.median(ms):.1f} | {p95:.1f} |")
 
 
+# command line options
 async def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", default="127.0.0.1")
