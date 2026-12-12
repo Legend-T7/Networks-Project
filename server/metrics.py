@@ -21,6 +21,7 @@ class Metrics:
         self._proc = deque(maxlen=1000)   # server processing times (seconds)
         self._stamps = deque()            # arrival times of recent messages
 
+    # connections (who is online)
     def connection_opened(self, sink):
         self.total_connections += 1
         self._open.add(sink)
@@ -28,6 +29,7 @@ class Metrics:
     def connection_closed(self, sink):
         self._open.discard(sink)
 
+    # messages: new vs duplicate
     def message_received(self, is_new: bool):
         if is_new:
             self.received += 1
@@ -35,26 +37,33 @@ class Metrics:
         else:
             self.duplicates += 1
 
+    # delivered = copies sent out
     def messages_delivered(self, n: int):
         self.delivered += n
 
+    # processing time of one message
     def processing_time(self, seconds: float):
         self._proc.append(seconds)
 
+    # bytes in / out
     def add_in(self, n: int):
         self.bytes_in += n
 
     def add_out(self, n: int):
         self.bytes_out += n
 
+    # snapshot = what the dashboard shows
     def snapshot(self) -> dict:
         now = time.time()
+        # messages per second: remove times older than 10 s, divide the rest by 10
         while self._stamps and now - self._stamps[0] > RATE_WINDOW:
             self._stamps.popleft()
         window = min(RATE_WINDOW, max(now - self.started, 1.0))
+        # connections per protocol (ws / sse)
         per_proto = {}
         for s in self._open:
             per_proto[s.proto] = per_proto.get(s.proto, 0) + 1
+        # average processing time in ms
         avg_ms = (sum(self._proc) / len(self._proc) * 1000) if self._proc else 0.0
         return {
             "uptime_s": round(now - self.started, 1),
