@@ -59,6 +59,7 @@ function resetCache() {   // the server database was wiped: our lastId is meanin
 /* ---------- incoming ---------- */
 function handle(ev) {
   switch (ev.type) {
+    // hello: check the server database was not reset
     case "hello":
       if ((S.epoch && ev.epoch !== S.epoch) || ev.max_id < S.lastId) { S.epoch = ev.epoch; resetCache(); }
       else if (S.epoch !== ev.epoch) { S.epoch = ev.epoch; save(); }
@@ -76,6 +77,7 @@ function handle(ev) {
       break;
   }
 }
+// new message: ignore if same id already here (no duplicates on screen), save lastId
 function addMessage(m) {
   if (S.msgs.has(m.id) || m.id <= (S.cleared[m.chat] || 0)) return;   // duplicate or deleted by me: ignore
   S.msgs.set(m.id, m);
@@ -87,6 +89,7 @@ function addMessage(m) {
   renderSidebar();
   if (m.chat === S.chat) renderLog();
 }
+// ack: remove from pending, measure round-trip time (rtt)
 function resolvePending(cid) {
   const i = S.pending.findIndex((p) => p.cid === cid);
   if (i < 0) return;
@@ -96,6 +99,7 @@ function resolvePending(cid) {
 }
 
 /* ---------- outgoing ---------- */
+// send: new cid, put in pending (outbox) first, then transmit
 function send(text) {
   const entry = { cid: uuid(), chat: S.chat, text, ts: Date.now() / 1000, t0: null };
   S.pending.push(entry);
@@ -117,6 +121,7 @@ function transmit(entry) {
       });
   }
 }
+// resend everything still pending after reconnect
 function flushPending() { S.pending.slice().forEach(transmit); }
 
 /* ---------- rendering (text is always inserted with textContent, so messages can't inject HTML) ---------- */
@@ -343,6 +348,7 @@ function setStatus(online) {
   el.textContent = online ? "online" : "offline";
   el.className = "sub " + (online ? "online" : "offline");
 }
+// connect: open WebSocket or SSE with token + last_id (catch-up)
 function connect() {
   clearTimeout(S.timer);
   if (S.conn) { S.conn.onclose = S.conn.onerror = null; S.conn.close(); }
@@ -385,6 +391,7 @@ $("auth-form").onsubmit = (e) => { e.preventDefault(); authenticate("login"); };
 $("register").onclick = () => authenticate("register");
 $("btn-menu").onclick = () => $("dlg-menu").showModal();
 $("logout").onclick = logout;
+// protocol switch (ws / sse)
 $("proto").onchange = (e) => { S.proto = e.target.value; store.set(KEY.proto, S.proto); S.retry = 0; connect(); };
 $("btn-back").onclick = () => { S.chat = null; renderAll(); };
 $("chat-head").onclick = () => { if (S.chat && isGroup(S.chat)) openInfo(); };
