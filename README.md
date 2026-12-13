@@ -1,5 +1,6 @@
 # NetChat: Real-Time Client-Server Messaging (CSEN 503)
 
+
 A laptop runs the server; each phone opens the chat in its browser over the same Wi-Fi.
 Stack: **Python + FastAPI (uvicorn), SQLite, plain HTML/CSS/JavaScript** (no build step, no front-end framework).
 **Additional features:** (1) user registration with persistent history across devices, (2) group chat with admins.
