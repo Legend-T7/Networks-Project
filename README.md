@@ -7,6 +7,7 @@ Stack: **Python + FastAPI (uvicorn), SQLite, plain HTML/CSS/JavaScript** (no bui
 
 ## 1. Architecture
 
+
 | Phones (browser) | Wi-Fi, TCP port 8080 | Laptop server (FastAPI + uvicorn) |
 |---|---|---|
 | Chat page (`static/`) | **Protocol A:** WebSocket + JSON on `/ws` | Hub, then SQLite |
