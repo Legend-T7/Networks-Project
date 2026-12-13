@@ -36,6 +36,8 @@ Stack: **Python + FastAPI (uvicorn), SQLite, plain HTML/CSS/JavaScript** (no bui
 
 **Reliability: no loss, no duplication, instant sync**
 
+
+
 | Requirement | Mechanism |
 |---|---|
 | No loss (server) | Message is **stored in SQLite before** it is delivered or acknowledged |
