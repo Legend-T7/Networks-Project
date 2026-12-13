@@ -51,6 +51,8 @@ Stack: **Python + FastAPI (uvicorn), SQLite, plain HTML/CSS/JavaScript** (no bui
 
 **Protocol A: custom JSON over WebSocket** (`ws://<ip>:8080/ws?token=<T>&last_id=<N>`). One persistent full-duplex TCP connection. One JSON object per WebSocket text frame; the field `type` selects the message.
 
+
+
 | Direction | `type` | Fields (meaning) |
 |---|---|---|
 | client to server | `send` | `cid` client-made unique id (8-64 chars), `chat` chat key, `text` message (max 2000 chars) |
