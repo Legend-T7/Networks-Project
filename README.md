@@ -1,5 +1,5 @@
 # NetChat: Real-Time Client-Server Messaging (CSEN 503)
-Ali Hassan T-11 64-3249
+
 
 
 A laptop runs the server; each phone opens the chat in its browser over the same Wi-Fi.
