@@ -162,5 +162,5 @@ tests/    test_core.py
 ## 8. Limitations
 
 - Plain HTTP/WS: unencrypted on the LAN (HTTPS/WSS or E2E encryption would be next); tokens travel in the URL for `/ws` and `/sse`.
-- One process and synchronous SQLite: fine for tens of clients, not thousands.
+- One process and synchronous SQLite: fine for tens of clients, not thousands of clients.
 - No "remove member" action. Performance numbers come from one laptop over localhost, not real Wi-Fi.
