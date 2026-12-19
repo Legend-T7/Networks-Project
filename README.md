@@ -1,10 +1,13 @@
 # NetChat: Real-Time Client-Server Messaging (CSEN 503)
 
+
+
 A laptop runs the server; each phone opens the chat in its browser over the same Wi-Fi.
 Stack: **Python + FastAPI (uvicorn), SQLite, plain HTML/CSS/JavaScript** (no build step, no front-end framework).
 **Additional features:** (1) user registration with persistent history across devices, (2) group chat with admins.
 
 ## 1. Architecture
+
 
 | Phones (browser) | Wi-Fi, TCP port 8080 | Laptop server (FastAPI + uvicorn) |
 |---|---|---|
@@ -34,6 +37,8 @@ Stack: **Python + FastAPI (uvicorn), SQLite, plain HTML/CSS/JavaScript** (no bui
 
 **Reliability: no loss, no duplication, instant sync**
 
+
+
 | Requirement | Mechanism |
 |---|---|
 | No loss (server) | Message is **stored in SQLite before** it is delivered or acknowledged |
@@ -46,6 +51,8 @@ Stack: **Python + FastAPI (uvicorn), SQLite, plain HTML/CSS/JavaScript** (no bui
 **Application: two protocols** (both carry the same JSON events, so one hub serves both)
 
 **Protocol A: custom JSON over WebSocket** (`ws://<ip>:8080/ws?token=<T>&last_id=<N>`). One persistent full-duplex TCP connection. One JSON object per WebSocket text frame; the field `type` selects the message.
+
+
 
 | Direction | `type` | Fields (meaning) |
 |---|---|---|
@@ -155,5 +162,5 @@ tests/    test_core.py
 ## 8. Limitations
 
 - Plain HTTP/WS: unencrypted on the LAN (HTTPS/WSS or E2E encryption would be next); tokens travel in the URL for `/ws` and `/sse`.
-- One process and synchronous SQLite: fine for tens of clients, not thousands.
+- One process and synchronous SQLite: fine for tens of clients, not thousands of clients.
 - No "remove member" action. Performance numbers come from one laptop over localhost, not real Wi-Fi.
